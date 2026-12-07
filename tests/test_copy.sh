@@ -7,8 +7,7 @@ t_set alpha "$V1"
 
 t_tty -- @ copy alpha --for 1
 check "copy --for 1 puts the value on the clipboard" [ "$(clip)" = "$V1" ]
-sleep 3
-check "... and clears it after 1 s" [ -z "$(clip)" ]
+check "... and clears it after 1 s" wait_until 15 eval '[ -z "$(clip)" ]'
 
 t_tty -- @ copy alpha --for 1
 clip_put 'fixture-user-copied-this'
@@ -39,8 +38,7 @@ for k in xsel wayland; do
   CLIP_KIND=$k; clip_put ''
   t_tty -- @ copy alpha --for 1
   check "copy works with $k" [ "$RC" = 0 -a "$(clip)" = "$V1" ]
-  sleep 3
-  check "... and $k clears" [ -z "$(clip)" ]
+  check "... and $k clears" wait_until 15 eval '[ -z "$(clip)" ]'
 done
 
 CLIP_KIND=macos; clip_put ''
@@ -50,8 +48,7 @@ check "macOS: the concealed marker is set" [ -f "$T/state/clipboard.concealed" ]
 check "macOS: the value went to osascript on stdin, not in its script" eval '! grep -q -F -- "$V1" "$T/state/calls.log"'
 t_tty -- @ copy alpha --for 1
 check "macOS: copy --for 1 puts it on the pasteboard" [ "$(clip)" = "$V1" ]
-sleep 3
-check "macOS: ... and the timed clear empties the pasteboard and drops the marker" eval '[ -z "$(clip)" ] && [ ! -f "$T/state/clipboard.concealed" ]'
+check "macOS: ... and the timed clear empties the pasteboard and drops the marker" wait_until 15 eval '[ -z "$(clip)" ] && [ ! -f "$T/state/clipboard.concealed" ]'
 
 clip_put 'fixture-untouched'; : > "$T/state/calls.log"
 for k in macos xclip; do

@@ -179,4 +179,82 @@ mod tests {
         // ... and claude on the way is found
         assert!(ancestor_with(500, |p| p == 400, up));
     }
+
+    const ROLE: &str = "ADE_SECRETS_TEST_PARENT_ROLE";
+    const DIR: &str = "ADE_SECRETS_TEST_PARENT_DIR";
+
+    fn ppid() -> i32 {
+        std::os::unix::process::parent_id() as i32
+    }
+
+    /// true once `what` is, asking every 50 ms for up to 20 s
+    fn until(what: impl Fn() -> bool) -> bool {
+        for _ in 0..400 {
+            if what() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        what()
+    }
+
+    /// this test again, in a new process of this test binary, as `role`
+    fn again(role: &str, dir: &std::path::Path) -> std::process::Child {
+        use std::process::Stdio;
+        std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "guard::tests::parent_fixed_at_start", "--test-threads=1"])
+            .env(ROLE, role)
+            .env(DIR, dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap()
+    }
+
+    /// Story S8: parent() is the parent fix_parent() stored at start-up, read once, so it stays the same after that
+    /// parent is gone. No hook in the product code: the test runs itself again as a middle process, which starts a leaf
+    /// and exits once the leaf has fixed its parent; the leaf, adopted, reports what parent() gives then.
+    #[test]
+    fn parent_fixed_at_start() {
+        let dir = std::env::var_os(DIR).map(std::path::PathBuf::from);
+        match (std::env::var(ROLE).as_deref(), dir) {
+            (Ok("leaf"), Some(dir)) => {
+                fix_parent();
+                let stored = PARENT.get().copied().unwrap_or(-1); // what fix_parent() stored, without reading again
+                let read = ppid();
+                std::fs::write(dir.join("fixed"), b"").unwrap(); // the middle exits now
+                until(|| ppid() != read);
+                let report = format!("{read} {stored} {} {}", ppid(), parent());
+                std::fs::write(dir.join("report.part"), report).unwrap();
+                std::fs::rename(dir.join("report.part"), dir.join("report")).unwrap();
+            }
+            (Ok("middle"), Some(dir)) => {
+                // not waited for: the leaf outlives this process, and whoever adopts it reaps it
+                #[allow(clippy::zombie_processes)]
+                let _leaf = again("leaf", &dir);
+                until(|| dir.join("fixed").exists());
+            }
+            _ => {
+                fix_parent();
+                assert_eq!(PARENT.get().copied(), Some(ppid()), "fix_parent() stores this process's parent");
+                assert_eq!(parent(), ppid(), "parent() gives it");
+                let dir = std::env::temp_dir().join(format!("ade-secrets-parent.{}", std::process::id()));
+                let _ = std::fs::remove_dir_all(&dir);
+                std::fs::create_dir(&dir).unwrap();
+                let mut middle = again("middle", &dir);
+                let m = middle.id() as i32;
+                assert!(middle.wait().unwrap().success(), "the middle process ran");
+                let reported = until(|| dir.join("report").exists());
+                let report = std::fs::read_to_string(dir.join("report")).unwrap_or_default();
+                let _ = std::fs::remove_dir_all(&dir);
+                assert!(reported, "the leaf reported");
+                let r: Vec<i32> = report.split(' ').map(|w| w.parse().unwrap()).collect();
+                assert_eq!(r[0], m, "the leaf's parent at start-up is the middle process");
+                assert_eq!(r[1], m, "fix_parent() stored it");
+                assert_ne!(r[2], m, "the middle process is gone: the leaf has another parent now");
+                assert_eq!(r[3], m, "parent() still gives the parent read at start-up");
+            }
+        }
+    }
 }
