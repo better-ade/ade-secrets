@@ -38,10 +38,10 @@ tested beside it.
 
 - **The suite is the spec.** `tests/run.sh` runs `cargo test`, `cargo clippy -- -D warnings` and
   `cargo build --release --locked`, then the suite twice: on the script and on `target/release/ade-secrets`
-  (`tests/lib.sh`: `BIN="${ADE_SECRETS:-$ROOT/bin/ade-secrets}"`). The two checks that read the script's text
-  (`tests/test_hardening.sh:72`, `tests/test_startup.sh:34`) run for the script only; `no_shell` covers the binary.
-  So do the 15 checks that start it as `bash ade-secrets` (`tests/test_startup.sh:17-19`, `:22-23`, `:32-33`;
-  `tests/test_hardening.sh:66-67`, `:73`): bash will not run a binary (exit 126), and the binary has no "started by
+  (`tests/lib.sh`: `BIN="${ADE_SECRETS:-$ROOT/bin/ade-secrets}"`). The three checks that read the script's text
+  (`tests/test_hardening.sh:72`, `:73`, `tests/test_startup.sh:34`) run for the script only; `no_shell` covers the binary.
+  So do the 16 checks that start it as `bash ade-secrets` (`tests/test_startup.sh:17-19`, `:22-23`, `:32-33`;
+  `tests/test_hardening.sh:66-67`): bash will not run a binary (exit 126), and the binary has no "started by
   bash" path. Its own start-up check stays tested on both. (Owner, 2026-12-07: "1A".)
 - **Same tools.** It runs `security`, `pass` and `age` as the script does, so the fakes work unchanged.
 - **Values are bytes in wiped buffers.** Every value is a `Zeroizing<Vec<u8>>`, never a `String` (a value need not be
@@ -80,7 +80,7 @@ fn cmd_get(args: &[String], st: &Store) -> Result<(), Exit> {
 
 ## Acceptance criteria (each named by its test)
 1. **suite_on_binary**: `bash tests/run.sh` builds the binary and passes all 15 test files on the script and on the
-   binary. The tests change only in `BIN` and in running the two script-text checks and the 15 `bash ade-secrets`
+   binary. The tests change only in `BIN` and in running the three script-text checks and the 16 `bash ade-secrets`
    start-up checks for the script only. New checks go in a new test file.
 2. **no_shell**: a test fails if `src/` contains `sh -c`, `bash -c`, `Command::new("sh")`, `Command::new("bash")` or
    runs `ps`, other than the vault's live test in `src/vault.rs` (one `/bin/sh -c` call, the user's confirmed line).

@@ -1,4 +1,7 @@
 //! SHA-256 (FIPS 180-4), for the clipboard clearer: the script's `digest` (python3 hashlib) without python3.
+//! The clearer hashes the value it copied, so the hasher's block, state and message schedule are wiped after use.
+
+use zeroize::Zeroize;
 
 const K: [u32; 64] = [
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
@@ -72,9 +75,11 @@ impl Sha256 {
         for (x, y) in self.h.iter_mut().zip([a, b, c, d, e, f, g, h]) {
             *x = x.wrapping_add(y);
         }
+        w.zeroize();
     }
 
-    pub fn hex(mut self) -> String {
+    /// Finishes the digest; the hasher is spent after it (a borrow, so no copy of the block is left behind by a move).
+    pub fn hex(&mut self) -> String {
         let bits = self.len.wrapping_mul(8);
         self.update(&[0x80]);
         while self.used != 56 {
@@ -82,6 +87,25 @@ impl Sha256 {
         }
         self.update(&bits.to_be_bytes());
         self.h.iter().map(|x| format!("{x:08x}")).collect()
+    }
+}
+
+impl Drop for Sha256 {
+    fn drop(&mut self) {
+        self.block.zeroize();
+        self.h.zeroize();
+        #[cfg(test)]
+        hook::DROPS.with(|d| d.borrow_mut().push((self.block.iter().all(|&b| b == 0), self.h.iter().all(|&x| x == 0))));
+    }
+}
+
+#[cfg(test)]
+pub mod hook {
+    use std::cell::RefCell;
+    // (block all zero, state all zero) for each hasher dropped on this thread
+    thread_local!(pub static DROPS: RefCell<Vec<(bool, bool)>> = const { RefCell::new(Vec::new()) });
+    pub fn take() -> Vec<(bool, bool)> {
+        DROPS.with(|d| std::mem::take(&mut *d.borrow_mut()))
     }
 }
 
@@ -150,6 +174,22 @@ mod tests {
         assert!(out.status.success());
         String::from_utf8(out.stdout).unwrap().trim_end().to_string()
     }
+    // the clearer holds a hasher for up to --for seconds: dropping one wipes its block (the value's last bytes) and its
+    // state, also after hex, as the zeroized drop hook in cmd.rs shows for get
+    #[test]
+    fn drop_wipes_the_block_and_the_state() {
+        hook::take();
+        let mut h = Sha256::new();
+        h.update(b"fixture-value-in-the-block");
+        drop(h);
+        let mut h = Sha256::new();
+        h.update(&[b'v'; 100]); // one block compressed, 36 bytes left in the next
+        assert_eq!(h.hex().len(), 64);
+        drop(h);
+        assert_eq!(hex_digest(b"abc").len(), 64);
+        assert_eq!(hook::take(), vec![(true, true); 3]);
+    }
+
     #[test]
     fn matches_the_scripts_python3_digest() {
         let mut cases: Vec<Vec<u8>> = vec![

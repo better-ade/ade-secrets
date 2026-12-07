@@ -372,7 +372,8 @@ pub fn proc_info(pid: i32) -> ProcInfo {
 }
 
 // struct kinfo_proc (sys/sysctl.h), the same on arm64 and x86_64: 648 bytes, kp_proc.p_comm at 243 (17 bytes),
-// kp_eproc.e_ppid at 560. The cargo tests check both against this process.
+// kp_eproc.e_ppid at 560. The cargo tests read both for their own process, on the Mac they run on:
+// parent_of_this_process_is_its_parent (e_ppid) and kinfo_comm_names_this_process (p_comm).
 #[cfg(target_os = "macos")]
 const KINFO_SIZE: usize = 648;
 #[cfg(target_os = "macos")]
@@ -482,12 +483,31 @@ mod tests {
         let me = std::process::id() as i32;
         assert_eq!(parent_of(me), Some(std::os::unix::process::parent_id() as i32));
     }
+    /// this test binary's file name, its first `n` bytes (what the kernel keeps as the command name)
+    fn exe_name(n: usize) -> Vec<u8> {
+        let exe = std::env::args_os().next().unwrap();
+        let name = std::path::Path::new(&exe).file_name().unwrap().as_bytes();
+        name[..name.len().min(n)].to_vec()
+    }
     #[test]
     fn proc_info_names_this_process() {
         let p = proc_info(std::process::id() as i32);
         let exe = std::env::args_os().next().unwrap();
+        // the command name is argv[0] on macOS (as the script's ps prints it), and /proc/PID/comm on Linux: the file
+        // name, cut to 15 bytes
+        #[cfg(target_os = "macos")]
         assert_eq!(p.comm, exe.as_bytes());
+        #[cfg(target_os = "linux")]
+        assert_eq!(p.comm, exe_name(15));
         assert!(p.args.starts_with(exe.as_bytes()));
+    }
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn kinfo_comm_names_this_process() {
+        let k = kinfo(std::process::id() as i32).expect("kinfo_proc of this process");
+        let c = &k[KINFO_COMM..KINFO_COMM + 17];
+        let end = c.iter().position(|&x| x == 0).expect("p_comm ends in a NUL");
+        assert_eq!(&c[..end], &exe_name(16)[..]);
     }
     #[test]
     fn a_process_that_does_not_exist_cannot_be_read() {

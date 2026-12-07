@@ -92,9 +92,13 @@ impl Clip {
         run::run(self.put_cmd(), Some(val))
     }
 
-    /// clip_get, as `$(clip_get)` keeps it (the tool's status is not checked, as the script does not check it)
+    /// clip_get, as `$(clip_get)` keeps it (the tool's status is not checked, as the script does not check it). A
+    /// clipboard over 1 MiB is refused whole, never cut (the bytes read are wiped by the capture).
     pub fn get(self) -> Res<Zeroizing<Vec<u8>>> {
-        let (_, v) = run::capture(self.get_cmd(), None)?;
+        let (_, over, v) = run::capture_capped(self.get_cmd(), None)?;
+        if over {
+            return Err(Exit::failed("the clipboard holds more than 1 MiB; nothing stored"));
+        }
         Ok(v)
     }
 

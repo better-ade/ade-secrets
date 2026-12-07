@@ -160,11 +160,17 @@ pub fn read_recorded(h: &Home) -> Res<Option<Kind>> {
 
 /// `command -v`: an executable file of that name on PATH
 pub fn on_path(t: &str) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    path.as_bytes().split(|&c| c == b':').any(|d| {
-        let d = if d.is_empty() { &b"."[..] } else { d };
-        os::executable(&join(Path::new(OsStr::from_bytes(d)), t))
-    })
+    let path = std::env::var_os("PATH");
+    path_dirs(path.as_deref()).into_iter().any(|d| os::executable(&join(Path::new(OsStr::from_bytes(d)), t)))
+}
+
+/// The folders on_path looks in: PATH's entries (an empty one is the current folder); with PATH unset, the folders a
+/// tool is then run from (libc's default, /usr/bin:/bin), never the current folder.
+fn path_dirs(path: Option<&OsStr>) -> Vec<&[u8]> {
+    match path {
+        Some(p) => p.as_bytes().split(|&c| c == b':').map(|d| if d.is_empty() { &b"."[..] } else { d }).collect(),
+        None => vec![&b"/usr/bin"[..], b"/bin"],
+    }
 }
 
 pub fn need_tools(k: Kind) -> Res {
@@ -428,8 +434,8 @@ impl Store {
                 let r = self.age_r.clone().unwrap_or_default();
                 let mut c = tool("age", [OsStr::new("-r"), &r, OsStr::new("-o"), &tmp]);
                 c.stdout(std::process::Stdio::inherit());
-                if run::run(c, Some(val))? {
-                    let _ = fs::rename(&tmp, &f);
+                // stored only when the encrypted file is in place: a failed age or a failed rename leaves no temp file
+                if run::run(c, Some(val))? && fs::rename(&tmp, &f).is_ok() {
                     Ok(true)
                 } else {
                     let _ = fs::remove_file(&tmp);
@@ -520,6 +526,14 @@ fn utc_stamp() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_unset_path_is_where_a_tool_is_run_from_never_the_current_folder() {
+        // with PATH unset, a tool is run from libc's default (/usr/bin:/bin), so that is where it is looked for
+        assert_eq!(path_dirs(None), vec![&b"/usr/bin"[..], b"/bin"]);
+        // a set PATH is searched as given; an empty entry is the current folder
+        assert_eq!(path_dirs(Some(OsStr::new("/a::/b:"))), vec![&b"/a"[..], b".", b"/b", b"."]);
+    }
 
     #[test]
     fn mdat_reads_the_keychain_time() {

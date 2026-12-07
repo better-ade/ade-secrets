@@ -106,6 +106,7 @@ fn dispatch(argv: Vec<Vec<u8>>) -> Res {
 }
 
 fn main() -> ExitCode {
+    guard::fix_parent(); // first: the parent as it was at start-up, as the script's $PPID
     os::sigpipe_default();
     let argv: Vec<Vec<u8>> = std::env::args_os().map(OsStringExt::into_vec).collect();
     let code = match dispatch(argv) {

@@ -136,7 +136,11 @@ pub fn serve(
     if val.0.is_empty() {
         return Err(Exit::failed(format!("could not read {name}")));
     }
-    write(&[&val.0, b"\n"]).map_err(|_| Exit::failed(format!("could not write the value of {name}")))
+    // a failed write ends as the script's does: a message on stderr and exit 0 (its printf is not the last command)
+    if write(&[&val.0, b"\n"]).is_err() {
+        say(&format!("could not write the value of {name}"));
+    }
+    Ok(())
 }
 
 pub fn cmd_get(args: &[Vec<u8>], st: &Store) -> Res {
@@ -525,10 +529,14 @@ mod tests {
         assert_eq!(hook::take(), vec![(0, true)]);
     }
     #[test]
-    fn a_write_error_exits_1_and_the_value_is_dropped_and_wiped() {
+    fn a_write_error_exits_0_as_the_script_does_and_the_value_is_dropped_and_wiped() {
+        // the script's printf fails, bash says so on stderr, and the last command (VAL="") exits 0
         hook::take();
-        let r = serve("alpha", Kind::Keychain, Some(true), |_| value(b"fixture-value"), |_| Err(io::Error::from_raw_os_error(9)));
-        assert_eq!(code(r).0, 1);
+        let (r, said) = crate::exit::captured(|| {
+            serve("alpha", Kind::Keychain, Some(true), |_| value(b"fixture-value"), |_| Err(io::Error::from_raw_os_error(9)))
+        });
+        assert!(r.is_ok());
+        assert_eq!(said, "could not write the value of alpha");
         assert_eq!(hook::take(), vec![(13, true)]);
     }
     #[test]

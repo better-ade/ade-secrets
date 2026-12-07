@@ -4,6 +4,7 @@
 use crate::exit::{Exit, Res};
 use crate::os;
 use std::io::IsTerminal;
+use std::sync::OnceLock;
 
 /// Claude Code sets these in the processes it spawns (Bash tool, hooks, status line, MCP servers).
 const SESSION_VARS: [&str; 10] = [
@@ -68,19 +69,32 @@ fn is_shell(pid: i32) -> bool {
     SHELL_NAMES.split(|&c| c == b' ').any(|s| s == w)
 }
 
+static PARENT: OnceLock<i32> = OnceLock::new();
+
+/// Fixes the parent as it was at start-up, as the script's $PPID is: main calls this first, so a parent gone since then
+/// is looked up as gone (and fails closed) rather than as whatever adopted this process.
+pub fn fix_parent() {
+    parent();
+}
+
 fn parent() -> i32 {
-    std::os::unix::process::parent_id() as i32
+    *PARENT.get_or_init(|| std::os::unix::process::parent_id() as i32)
 }
 
 /// A claude process anywhere above this one; a parent that cannot be read counts as one (fail closed).
 fn claude_ancestor() -> bool {
-    let mut p = parent();
+    ancestor_with(parent(), is_claude, os::parent_of)
+}
+
+/// The walk of claude_ancestor from `p`, with how a process is judged and how its parent is read passed in (the cargo
+/// tests give both).
+fn ancestor_with(mut p: i32, mut claude: impl FnMut(i32) -> bool, up: impl Fn(i32) -> Option<i32>) -> bool {
     let mut n = 0;
     while p > 1 && n < 100 {
-        if is_claude(p) {
+        if claude(p) {
             return true;
         }
-        match os::parent_of(p) {
+        match up(p) {
             Some(q) => p = q,
             None => return true,
         }
@@ -142,9 +156,27 @@ mod tests {
 
     #[test]
     fn words_split_as_the_shell_splits_them() {
-        let w: Vec<&[u8]> = words(b"  /usr/bin/env\t/x/claude\n --x  ").collect();
-        assert_eq!(w, vec![&b"/usr/bin/env"[..], b"/x/claude", b"--x"]);
+        let w: Vec<&[u8]> = words(b"  /usr/bin/nice\t/x/claude\n --x  ").collect();
+        assert_eq!(w, vec![&b"/usr/bin/nice"[..], b"/x/claude", b"--x"]);
         assert_eq!(base(b"/usr/local/bin/claude"), b"claude");
         assert_eq!(base(b"claude"), b"claude");
+    }
+
+    #[test]
+    fn an_ancestor_that_cannot_be_read_counts_as_claude() {
+        // 500's parent cannot be read (gone, or hidden): fail closed, as the script's empty ps answer does
+        assert!(ancestor_with(500, |_| false, |_| None));
+        // ... also a few steps up
+        assert!(ancestor_with(500, |_| false, |p| if p > 400 { Some(p - 50) } else { None }));
+    }
+
+    #[test]
+    fn a_walk_that_reaches_pid_1_finds_no_claude() {
+        let mut seen = Vec::new();
+        let up = |p: i32| Some(if p > 400 { p - 50 } else { 1 });
+        assert!(!ancestor_with(500, |p| { seen.push(p); false }, up));
+        assert_eq!(seen, vec![500, 450, 400]);
+        // ... and claude on the way is found
+        assert!(ancestor_with(500, |p| p == 400, up));
     }
 }

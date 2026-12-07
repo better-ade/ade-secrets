@@ -5,6 +5,7 @@
 # Each test file prints "ok"/"not ok" lines; this exits non-zero when a build step or any file fails.
 cd "$(dirname "$0")" || exit 1
 ROOT="$(cd .. && pwd)"
+export CARGO_TARGET_DIR="$ROOT/target"   # the binary tested is the one just built, whatever a cargo config says
 BINARY="$ROOT/target/release/ade-secrets"
 files=0 failed=0 checks=0 bad=0 built=1
 
