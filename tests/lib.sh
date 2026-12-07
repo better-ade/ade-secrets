@@ -6,7 +6,9 @@
 set -u
 TESTS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$TESTS_DIR")"
-BIN="$ROOT/bin/ade-secrets"
+BIN="${ADE_SECRETS:-$ROOT/bin/ade-secrets}"   # tests/run.sh sets ADE_SECRETS to the Rust build for the second pass
+# for_script: true when the suite runs on bin/ade-secrets (bash will not run the binary: `bash <binary>` exits 126)
+for_script() { [ "$BIN" = "$ROOT/bin/ade-secrets" ]; }
 T_PASS=0 T_FAIL=0 T_NAME="$(basename "$0" .sh)"
 EXTRA_ENV=()
 SYS_TOOLS="bash sh env ps sed awk grep cat mv rm mkdir rmdir chmod touch date stat sleep tr cut head tail sort uniq wc
