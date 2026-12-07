@@ -63,14 +63,18 @@ check "-p: BASH_ENV never sees a value" eval '! grep -q -F fixture-value-p- "$T/
 check "-p: SHELLOPTS=xtrace traces nothing (no value on screen)" eval 'hasnt "$OUT" "+ " && no_leak fixture-value-p-1'
 check "-p: SHELLOPTS=allexport exports no value to the tools" eval '! grep -q -F fixture-value-p- "$T/state/calls.log"'
 rm -f "$T/leak.func" "$T/leak.bashenv"; clip_put ''
-t_tty -- /bin/bash "$BIN" copy alpha --for 30
-check "-p: started as 'bash ade-secrets' with a hostile environment, it refuses" eval '[ "$RC" = 3 ] && [ -z "$(clip)" ] && no_leak fixture-value-p-1'
+if for_script; then
+  t_tty -- /bin/bash "$BIN" copy alpha --for 30
+  check "-p: started as 'bash ade-secrets' with a hostile environment, it refuses" eval '[ "$RC" = 3 ] && [ -z "$(clip)" ] && no_leak fixture-value-p-1'
+fi
 EXTRA_ENV=("BASH_FUNC_ps%%=() { echo 1; }")
 t_tty -- @claude @ list
 check "a function named ps cannot hide a claude ancestor" [ "$RC" = 3 ]
 EXTRA_ENV=()
-check "the guards call ps by absolute path" eval 'grep -q "/bin/ps -o" "$BIN" && ! grep -E -q "(^|[^/])\\bps -o" "$BIN"'
-check "the shebang is bash -p" [ "$(head -1 "$BIN")" = "#!/bin/bash -p" ]
+if for_script; then
+  check "the guards call ps by absolute path" eval 'grep -q "/bin/ps -o" "$BIN" && ! grep -E -q "(^|[^/])\\bps -o" "$BIN"'
+  check "the shebang is bash -p" [ "$(head -1 "$BIN")" = "#!/bin/bash -p" ]
+fi
 # ---- the helper allow-list lives in meta: refused when it is not the user's own private file (docs/contract.md)
 t_setup; STORE_KIND=keychain CLIP_KIND=xclip
 t_set apikey 'fixture-value-meta-1' --helper
