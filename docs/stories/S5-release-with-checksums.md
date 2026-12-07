@@ -1,9 +1,9 @@
 # S5: release 0.4.0 with its files and their checksums
 
-Status: Ready for development (2026-11-22); AC5 added 2026-12-07 (owner: "all recommended", on S6's review) and
-waits for the owner's approval. Risk: **high** since AC5 (secrets: who can run code inside the binary); was medium.
-Depends on S3 and S4. Contract: `docs/contract-v2.md`,
-"Release files and version"; "To confirm" item C10. Verification command: `bash tests/run.sh`.
+Status: Ready for development (2026-11-22); AC5 added and approved 2026-12-07 (owner: "all recommended", on S6's review;
+on this text: "approve all"). Risk: **high** since AC5 (secrets: who can run code inside the binary); was medium.
+Depends on S3 and S4. Contract: `docs/contract-v2.md`, "Release files and version"; "To confirm" item C10. Verification
+command: `bash tests/run.sh`.
 
 ## Acceptance criteria
 | AC | Criterion | Test |

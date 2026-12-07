@@ -1,8 +1,8 @@
 # S8: S6's review leftovers: a steady clipboard test, the leg's own bash, two pinned fixes
 
-Status: **Draft** (owner, 2026-12-07: "all recommended", on S6's review; the owner approves this text before it is
-built). Depends on S6. Risk: **medium** (tests and the test runner only; no product code changes). Review: the
-build's quick review on the smaller model. Verification: `bash tests/run.sh`.
+Status: **Approved** (owner, 2026-12-07: "all recommended", on S6's review; on this text: "approve all"). Depends on S6.
+Risk: **medium** (tests and the test runner only; no product code changes). Review: the build's quick review on the
+smaller model. Verification: `bash tests/run.sh`.
 
 ## Today
 1. **The clipboard test is flaky on macOS CI.** test_copy waits a fixed 3 s for a 1 s clear. On a busy macOS runner the

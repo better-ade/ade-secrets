@@ -1,7 +1,7 @@
 # S7: names that read as the same number stay two entries
 
-Status: **Draft** (owner, 2026-12-07: "all recommended", on S6's review, which proposed this story; the owner
-approves this text before it is built). Depends on S6 (the binary half of each test). Risk: **high** (access: a
+Status: **Approved** (owner, 2026-12-07: "all recommended", on S6's review, which proposed this story; on this
+text: "approve all"). Depends on S6 (the binary half of each test). Risk: **high** (access: a
 value never marked `--helper` reaches the key helper under claude). Review: the build's thorough review plus one
 adversarial pass on the stronger model; at most one fix round. Verification: `bash tests/run.sh`.
 
