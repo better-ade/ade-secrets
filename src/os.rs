@@ -213,18 +213,22 @@ fn restore_action(sig: libc::c_int, old: &libc::sigaction) {
     }
 }
 
-/// While it lives, INT, TERM and HUP set `caught()` and interrupt a blocked read, instead of ending the process.
-pub struct Catch(Vec<(libc::c_int, libc::sigaction)>);
+/// While it lives, INT, TERM and HUP set `caught()` and interrupt a blocked read, instead of ending the process. The
+/// old actions come back in the process that made it only: a clearer forked meanwhile keeps HUP ignored.
+pub struct Catch(Vec<(libc::c_int, libc::sigaction)>, u32);
 
 impl Catch {
     pub fn new() -> Catch {
         let h = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
-        Catch([libc::SIGINT, libc::SIGTERM, libc::SIGHUP].iter().map(|&s| (s, set_action(s, h))).collect())
+        Catch([libc::SIGINT, libc::SIGTERM, libc::SIGHUP].iter().map(|&s| (s, set_action(s, h))).collect(), std::process::id())
     }
 }
 
 impl Drop for Catch {
     fn drop(&mut self) {
+        if std::process::id() != self.1 {
+            return; // the forked clearer: become_background sets its signals
+        }
         for (s, old) in self.0.iter().rev() {
             restore_action(*s, old);
         }
@@ -254,6 +258,22 @@ pub fn terminate(pid: u32) {
 }
 
 // ---------------------------------------------------------------- the clipboard clearer
+
+/// While it lives, SIGHUP is ignored: a copy forked meanwhile starts with it ignored (the script's `trap '' HUP`
+/// before `( ... ) &`).
+pub struct NoHup(libc::sigaction);
+
+impl NoHup {
+    pub fn new() -> NoHup {
+        NoHup(set_action(libc::SIGHUP, libc::SIG_IGN))
+    }
+}
+
+impl Drop for NoHup {
+    fn drop(&mut self) {
+        restore_action(libc::SIGHUP, &self.0);
+    }
+}
 
 pub enum Fork {
     Parent,
@@ -513,5 +533,108 @@ mod tests {
     fn a_process_that_does_not_exist_cannot_be_read() {
         assert_eq!(parent_of(i32::MAX - 7), None);
         assert!(proc_info(i32::MAX - 7).args.is_empty());
+    }
+
+    // ------------------------------------------------ the clearer and SIGHUP (story S9)
+
+    /// Signal actions belong to the whole process: the tests that change them take turns.
+    static SIGNALS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    fn turn() -> std::sync::MutexGuard<'static, ()> {
+        SIGNALS.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn action(sig: libc::c_int) -> libc::sighandler_t {
+        unsafe {
+            let mut sa: libc::sigaction = std::mem::zeroed();
+            libc::sigaction(sig, std::ptr::null(), &mut sa);
+            sa.sa_sigaction
+        }
+    }
+    fn catch_handler() -> libc::sighandler_t {
+        on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t
+    }
+    /// start_clearer, then in the forked copy: `first` (as the copy's unwinding would), then the copy writes its SIGHUP
+    /// action (`ign`, `dfl` or `hnd`) and its pid to a temp file, and waits: no clipboard tool runs, the test harness
+    /// never runs in the copy, and nothing in src/ calls _exit (tests/test_rust.sh unsafe_in_os). The parent kills and
+    /// reaps that pid, once it is its own child, and returns the action the copy wrote.
+    fn clearer_hup(tag: &str, first: impl FnOnce()) -> String {
+        let path = std::env::temp_dir().join(format!("ade-secrets-hup-{}-{tag}", std::process::id()));
+        let f = File::create(&path).expect("a temp file");
+        let r = crate::clip::start_clearer(crate::clip::Clip::Xclip, String::new(), 1);
+        if r.is_err() {
+            first();
+            let a: &[u8; 3] = match action(libc::SIGHUP) {
+                libc::SIG_IGN => b"ign",
+                libc::SIG_DFL => b"dfl",
+                _ => b"hnd",
+            };
+            let mut w = [0u8; 7]; // no allocation in the copy of a threaded process
+            w[..3].copy_from_slice(a);
+            unsafe {
+                w[3..].copy_from_slice(&libc::getpid().to_ne_bytes());
+                libc::write(f.as_raw_fd(), w.as_ptr() as *const libc::c_void, w.len());
+                loop {
+                    libc::pause();
+                }
+            }
+        }
+        drop(f);
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        let mut got = Vec::new();
+        while got.len() < 7 && Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            got = std::fs::read(&path).unwrap_or_default();
+        }
+        let _ = std::fs::remove_file(&path);
+        if got.len() < 7 {
+            return String::from_utf8_lossy(&got).into_owned();
+        }
+        let pid = i32::from_ne_bytes([got[3], got[4], got[5], got[6]]);
+        if pid > 1 && parent_of(pid) == Some(std::process::id() as i32) {
+            unsafe {
+                libc::kill(pid, libc::SIGKILL);
+                libc::waitpid(pid, std::ptr::null_mut(), 0);
+            }
+        }
+        String::from_utf8_lossy(&got[..3]).into_owned()
+    }
+
+    #[test]
+    fn binary_clearer_starts_with_hup_ignored() {
+        let _turn = turn();
+        let old = set_action(libc::SIGHUP, libc::SIG_DFL);
+        let got = clearer_hup("starts", || {});
+        let after = action(libc::SIGHUP);
+        restore_action(libc::SIGHUP, &old);
+        assert_eq!(got, "ign", "the clearer started with SIGHUP {got}: a hang-up before become_background kills it");
+        assert_eq!(after, libc::SIG_DFL, "the parent's SIGHUP is not SIG_DFL again after start_clearer");
+    }
+
+    #[test]
+    fn binary_parent_hup_kept() {
+        let _turn = turn();
+        let old = set_action(libc::SIGHUP, catch_handler()); // as an os::Catch sets it
+        let got = clearer_hup("kept", || {});
+        let after = action(libc::SIGHUP);
+        restore_action(libc::SIGHUP, &old);
+        assert_eq!(got, "ign");
+        assert_eq!(after, catch_handler(), "the parent's SIGHUP handler is not the one set before start_clearer");
+    }
+
+    #[test]
+    fn binary_clearer_keeps_hup_ignored_through_a_catch() {
+        let _turn = turn();
+        let sigs = [libc::SIGINT, libc::SIGTERM, libc::SIGHUP];
+        let old: Vec<libc::sigaction> = sigs.iter().map(|&s| set_action(s, libc::SIG_DFL)).collect();
+        let mut catch = Some(Catch::new()); // the vault's, alive while Enter copies an entry
+        let got = clearer_hup("catch", || drop(catch.take())); // the copy unwinds out of cmd_vault: the Catch drops
+        let held: Vec<libc::sighandler_t> = sigs.iter().map(|&s| action(s)).collect();
+        drop(catch);
+        let after: Vec<libc::sighandler_t> = sigs.iter().map(|&s| action(s)).collect();
+        for (s, o) in sigs.iter().zip(&old).rev() {
+            restore_action(*s, o);
+        }
+        assert_eq!(got, "ign", "the clearer's SIGHUP after the vault's Catch dropped in it: {got}");
+        assert_eq!(held, vec![catch_handler(); 3], "the parent's Catch does not hold INT, TERM and HUP after the fork");
+        assert_eq!(after, vec![libc::SIG_DFL; 3], "the parent's Catch did not put INT, TERM and HUP back");
     }
 }

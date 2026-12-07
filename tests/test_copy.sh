@@ -15,6 +15,21 @@ clip_put 'fixture-user-copied-this'
 sleep 3
 check "copy leaves the clipboard alone when it changed since" [ "$(clip)" = 'fixture-user-copied-this' ]
 
+# S9: the script's start_clearer (taken from bin/ade-secrets), with a `trap` that holds the clearer (a subshell) 0.5 s
+# before its own `trap '' HUP` runs. The command exits at once, so the terminal hangs up while the clearer is in that
+# gap; the clear still comes only when HUP was ignored before the fork. Once, on this leg's bash (the binary's: the
+# cargo tests).
+if for_script; then
+  sed -n -e '/^clip_get() {$/,/^}$/p' -e '/^clip_clear() {$/,/^}$/p' -e '/^digest() /p' -e '/^start_clearer() {$/,/^}$/p' \
+    "$ROOT/bin/ade-secrets" > "$T/input/clearer.sh"
+  printf '%s\n' 'trap() { [ "$BASH_SUBSHELL" -gt 0 ] && sleep 0.5; builtin trap "$@"; }' 'CLIP=xclip; start_clearer "$1" 1' \
+    >> "$T/input/clearer.sh"
+  clip_put "$V1"
+  t_tty -- "$BASH" "$T/input/clearer.sh" "$(clip | python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.stdin.buffer.read()).hexdigest())')"
+  i=0; while [ -n "$(clip)" ] && [ $i -lt 150 ]; do sleep 0.1; i=$((i + 1)); done   # at most 15 s
+  check "script_clearer_survives_hup: a hang-up as copy exits leaves the clearer alive, and it clears" [ "$RC" = 0 -a -z "$(clip)" ]
+fi
+
 t_tty -- @ copy alpha --for 0
 check "copy refuses a bad --for" [ "$RC" = 2 ]
 t_tty -- @ copy alpha --for x

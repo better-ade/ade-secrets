@@ -157,9 +157,13 @@ impl Clearer {
 /// start_clearer: a forked copy of this process; in the copy this returns the clearer's whole exit, which unwinds to
 /// main (wiping what it holds) and runs the job there.
 pub fn start_clearer(clip: Clip, digest: String, secs: u64) -> Res {
+    let hup = os::NoHup::new(); // the copy starts with HUP ignored: no gap before become_background
     match os::fork() {
-        Ok(os::Fork::Child) => Err(Exit::clearer(Clearer { clip, digest, secs })),
-        Ok(os::Fork::Parent) | Err(_) => Ok(()),
+        Ok(os::Fork::Child) => {
+            std::mem::forget(hup); // unwinding must not put HUP back in the copy
+            Err(Exit::clearer(Clearer { clip, digest, secs }))
+        }
+        Ok(os::Fork::Parent) | Err(_) => Ok(()), // hup drops: the parent's HUP is as it was
     }
 }
 
