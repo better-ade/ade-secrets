@@ -16,8 +16,9 @@ check "copy_clears_waits: wait_until is true once the command becomes so, before
 s=$SECONDS; wait_until 1 false; rc=$?; d=$((SECONDS - s))
 check "copy_clears_waits: wait_until is false once its seconds are up" [ "$rc" != 0 -a "$d" -ge 1 ]
 C="$TESTS_DIR/test_copy.sh"
-# clears: test_copy's timed-clear checks (a check whose description says the clipboard clears)
-clears="$(grep -E '^[[:space:]]*check "[^"]*(clears|timed clear)' "$C")"
+# clears: test_copy's timed-clear checks (a check whose description says the clipboard clears). S9's
+# script_clearer_survives_hup check is not one: it polls with its own loop first (test_copy.sh, the line above it).
+clears="$(grep -E '^[[:space:]]*check "[^"]*(clears|timed clear)' "$C" | grep -v 'script_clearer_survives_hup')"
 check "copy_clears_waits: test_copy's 3 timed-clear checks each poll with wait_until 15" \
   eval '[ "$(printf "%s\n" "$clears" | grep -c .)" = 3 ] && [ "$(printf "%s\n" "$clears" | grep -c " wait_until 15 ")" = 3 ]'
 slept="$(awk '/^[[:space:]]*check "[^"]*(clears|timed clear)/ && prev ~ /^[[:space:]]*sleep / { print } { prev = $0 }' "$C")"
