@@ -106,6 +106,8 @@ calls() { cat "$T/state/calls.log"; }
 ok() { T_PASS=$((T_PASS + 1)); echo "ok - $T_NAME: $1"; }
 nok() { T_FAIL=$((T_FAIL + 1)); echo "not ok - $T_NAME: $1"; [ -n "${2:-}" ] && printf '%s\n' "$2" | sed 's/^/    # /' | head -20; return 0; }
 check() { local d="$1"; shift; if "$@"; then ok "$d"; else nok "$d" "rc=${RC:-} out=${OUT:-} err=${ERR:-}"; fi; }
+# wait_until <seconds> <command...>: true as soon as the command is, polling every 0.2 s; false after <seconds>
+wait_until() { local n=$(($1 * 5)); shift; while [ $n -gt 0 ]; do "$@" && return 0; sleep 0.2; n=$((n - 1)); done; "$@"; }
 has() { case "$1" in *"$2"*) return 0 ;; esac; return 1; }
 hasnt() { ! has "$1" "$2"; }
 # no_leak <value>: the value is in no logged argv or environment, no screen, and no file outside the fake stores

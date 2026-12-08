@@ -27,7 +27,7 @@ build() {
 run_file() {
   local out rc n m
   files=$((files + 1))
-  out="$(ADE_SECRETS="$3" bash "$2" 2>&1)"; rc=$?
+  out="$(ADE_SECRETS="$3" "$BASH" "$2" 2>&1)"; rc=$?
   printf '%s\n' "$out"
   n=$(printf '%s\n' "$out" | grep -c '^ok - ')
   m=$(printf '%s\n' "$out" | grep -c '^not ok - ')
