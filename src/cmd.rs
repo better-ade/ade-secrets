@@ -3,10 +3,11 @@
 use crate::clip::{self, ClearOnDrop};
 use crate::exit::{say, Exit, Res};
 use crate::meta;
+use crate::op;
 use crate::os;
 use crate::run::{self, tool};
 use crate::sha256::hex_digest;
-use crate::store::{self, join, need_tools, read_recorded, Home, Kind, Store};
+use crate::store::{self, join, need_tools, read_recorded, Home, Kind, Store, KIND_LIST};
 use crate::tty;
 use std::fs;
 use std::process::Stdio;
@@ -18,11 +19,13 @@ pub const USAGE: &str = "usage: ade-secrets <command> (run it in your own termin
                                           hidden prompt, or from the clipboard (then cleared)
   copy <name> [--for N]                   to the clipboard, cleared after N s (default 10) if unchanged
   forget <name>                           after typing the name
-  store [keychain|pass|age]               show the recorded store, or switch it (the only way it changes)
+  store [keychain|pass|age|1password]     show the recorded store, or switch it (the only way it changes)
   lock | unlock | status                  unlock creates the age store; it keeps no session
   vault                                   the full-screen vault: search, add, copy, rotate, notes, delete
   get <name> | helper <name>              for Claude Code's key helper (apiKeyHelper), entries set --helper only
-The first store comes from ADE_SECRETS_STORE=keychain|pass|age and is recorded; it is never switched silently.";
+The first store comes from ADE_SECRETS_STORE=keychain|pass|age|1password and is recorded; it is never switched silently.
+The 1password store reads with op from the vault ADE_SECRETS_OP_VAULT names (recorded with the store); each op call
+may take ADE_SECRETS_OP_TIMEOUT seconds (default 30, 1 to 300).";
 
 pub fn usage() -> Exit {
     Exit::usage(USAGE)
@@ -282,10 +285,8 @@ pub fn cmd_set(args: &[Vec<u8>], st: &mut Store) -> Res {
         return Err(Exit::failed(format!("a value is one line; nothing stored{cleared}")));
     }
     if !st.put_value(&name, &val, helper, recreate, old_helper)? {
-        return Err(Exit::failed(format!(
-            "could not store {name} in the {} store (refused in the macOS dialog, or the store failed)",
-            st.kind
-        )));
+        let why = if st.kind == Kind::OnePassword { "op could not save the item" } else { "refused in the macOS dialog, or the store failed" };
+        return Err(Exit::failed(format!("could not store {name} in the {} store ({why})", st.kind)));
     }
     drop(val);
     st.forget_identity();
@@ -343,7 +344,7 @@ pub fn cmd_copy(args: &[Vec<u8>], st: &mut Store) -> Res {
     let unread = || Exit::failed(format!("could not read {name} from the {kind} store"));
     let val = match st.get_value(&name) {
         Ok(v) => v,
-        Err(e) if e.whole => return Err(e),
+        Err(e) if e.whole || kind == Kind::OnePassword => return Err(e), // 1password: locked (5), no item, ...
         Err(_) => return Err(unread()),
     };
     st.forget_identity();
@@ -371,15 +372,22 @@ pub fn cmd_forget(args: &[Vec<u8>], st: &Store) -> Res {
     if typed != name.as_bytes() {
         return Err(Exit::failed("not confirmed; nothing removed"));
     }
-    st.del_value(name)?;
-    if st.value_present(name)? {
-        return Err(Exit::failed(format!("could not remove {name} from the {} store", st.kind)));
+    let keep = st.kind == Kind::OnePassword; // never deleted in 1Password: the record goes, the item stays
+    if !keep {
+        st.del_value(name)?;
+        if st.value_present(name)? {
+            return Err(Exit::failed(format!("could not remove {name} from the {} store", st.kind)));
+        }
     }
     meta::del(&st.home.meta, name.as_bytes(), st.kind.name());
     for d in ["notes", "tests"] {
         let _ = fs::remove_file(join(&join(&join(&st.home.dir, d), st.kind.name()), name));
     }
-    say(&format!("forgot {name}"));
+    if keep {
+        say(&format!("forgot {name} here; its item stays in 1Password (delete it there)"));
+    } else {
+        say(&format!("forgot {name}"));
+    }
     Ok(())
 }
 
@@ -390,11 +398,11 @@ pub fn cmd_store(args: &[Vec<u8>], home: &Home) -> Res {
         return Err(usage());
     }
     let recorded = read_recorded(home)?;
-    let at = |kind: Kind, recorded: Option<Kind>| Store { home: home.clone(), kind, recorded, age_id: None, age_r: None };
+    let at = |kind: Kind, recorded: Option<Kind>| Store { home: home.clone(), kind, recorded, age_id: None, age_r: None, op: None };
     let Some(want) = args.first() else {
         let Some(r) = recorded else {
             return Err(Exit::usage(
-                "no store is recorded yet: ade-secrets store keychain|pass|age (or ADE_SECRETS_STORE for the first set)",
+                format!("no store is recorded yet: ade-secrets store {KIND_LIST} (or ADE_SECRETS_STORE for the first set)"),
             ));
         };
         let _ = os::write_out(&[format!("store: {r} (recorded)\n").as_bytes()]);
@@ -403,8 +411,10 @@ pub fn cmd_store(args: &[Vec<u8>], home: &Home) -> Res {
         }
         return Ok(());
     };
-    let Some(k) = Kind::parse(want) else { return Err(Exit::usage("unknown store: ade-secrets store keychain|pass|age")) };
+    let Some(k) = Kind::parse(want) else { return Err(Exit::usage(format!("unknown store: ade-secrets store {KIND_LIST}"))) };
     need_tools(k)?;
+    // 1password: the vault is settled before anything is written (ADE_SECRETS_OP_VAULT, else the recorded one)
+    let vault = if k == Kind::OnePassword { Some(op::vault_for_store(&home.dir)?) } else { None };
     if recorded == Some(k) {
         say(&format!("the store is already {k}"));
     } else {
@@ -413,6 +423,17 @@ pub fn cmd_store(args: &[Vec<u8>], home: &Home) -> Res {
             Some(r) => say(&format!("switched store: {r} -> {k}; nothing was moved")),
             None => say(&format!("store: {k} recorded")),
         }
+    }
+    match vault {
+        Some((v, Some(old))) if v != old => {
+            op::record_vault(&home.dir, &v);
+            say(&format!("1password vault: {old} -> {v}"));
+        }
+        Some((v, None)) => {
+            op::record_vault(&home.dir, &v);
+            say(&format!("1password vault: {v} recorded"));
+        }
+        _ => {}
     }
     for m in at(k, Some(k)).left() {
         say(&m);
@@ -474,6 +495,9 @@ pub fn cmd_status(st: &Store) -> Res {
     let n = meta::names(&st.home.meta, st.kind.name()).len();
     let rec = if st.recorded.is_some() { " (recorded)" } else { " (ADE_SECRETS_STORE, recorded on the first set)" };
     let mut out = format!("store: {}{rec}\nentries: {n}\n", st.kind);
+    if let Some(op) = &st.op {
+        out.push_str(&format!("1password vault: {} (each op call may take {} s)\n", op.vault, op.secs));
+    }
     if st.kind == Kind::Age {
         if st.identity_file().is_file() {
             out.push_str("age store: locked; it keeps no session (set and copy ask for the passphrase)\n");

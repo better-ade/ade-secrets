@@ -35,8 +35,9 @@ On an existing entry, a `set` without `USE` keeps the entry's mark.
 
 Exit codes for every command: 0 ok, 1 failed (nothing on stdout), 2 usage, no store chosen, or an
 `ADE_SECRETS_STORE` that differs from the recorded store, 3 refused (an agent context, an entry not marked for that
-use, a program that is not the recorded one), 4 no clipboard, 5 the age store (locked, or `get` and `run`, which it
-cannot serve). Messages go to stderr, start with `ade-secrets:`, and never contain a value. After `run` has started
+use, a program that is not the recorded one), 4 no clipboard, 5 the store cannot answer now (the age store: locked,
+or `get` and `run`, which it cannot serve; the 1password store: locked, not signed in, or no answer within
+`ADE_SECRETS_OP_TIMEOUT`). Messages go to stderr, start with `ade-secrets:`, and never contain a value. After `run` has started
 the program, the exit is the program's own, so an exit 3 there can be either; a refusal by `run` is the only case
 that prints an `ade-secrets:` line.
 
@@ -153,6 +154,59 @@ moved hub must be re-recorded; the scope, and so the keys, stay). `bin/keys stor
 No record and ade-secrets on `PATH`: the hub stops every key call with exit 2 and
 `this hub has not chosen its key store: run bin/keys store in your own terminal (ade-secrets or builtin)`.
 No record and no ade-secrets: the hub's own store, as before. `HUB_SECRETS` in the environment is no longer read.
+
+## The 1password store
+
+`ADE_SECRETS_STORE=1password` (first set) or `ade-secrets store 1password` keeps the values in 1Password through its
+`op` command (story S10). Everything else stays as with the other stores: the record in `meta`, the guards, the key
+helper's `get`, the store never switched silently.
+
+- **Items.** One Password item per entry, titled `ade-secrets.<name>`, its value in the concealed field `password`.
+  `get` and `copy` read it with `op read "op://<vault>/ade-secrets.<name>/password"`. `set` hands `op` a JSON item
+  template on stdin: `op item create --vault <vault> -` the first time, `op item edit <item id> --vault <vault>`
+  after; the value is never in an argument, an environment or a file. A value must be UTF-8 text (JSON carries
+  nothing else); any other is refused (exit 1) and nothing is stored. `list` and `list --names` read `meta` only, as
+  with every store; the item is found by `op item list --vault <vault> --format json`, matched on its exact title
+  (titles and ids only, never a value). `forget` drops the record and the notes and keeps the item:
+  `forgot <name> here; its item stays in 1Password (delete it there)`. Nothing is ever deleted or archived in 1Password.
+- **`ADE_SECRETS_OP_VAULT`** names the vault (letters, digits, spaces, `.`, `_` or `-`, up to 128, starting with a
+  letter or digit; a vault with another name is named by its id). The first set, or `ade-secrets store 1password`,
+  records it in `~/.ade-secrets/op-vault`; after that the record decides. A different `ADE_SECRETS_OP_VAULT` later
+  exits 2 (`... nothing is changed silently: to change it: ade-secrets store 1password`); `ade-secrets store
+  1password` with the new name re-records it (`1password vault: <old> -> <new>`). Nothing is moved: entries made in
+  the old vault then answer `no item ...` until set again.
+- **`ADE_SECRETS_OP_TIMEOUT`**: the seconds each `op` call may take, 1 to 300 (default 30; anything else exits 2).
+  Past it, `op` is killed and the command exits 5. This covers an approval prompt in the app nobody answers.
+- **One check per command:** `op vault list --format json` must answer and list the vault (by name or id) before a
+  read or a write. `op`'s own stderr is never shown.
+
+| Case | Exit | Message (after `ade-secrets: `) |
+|---|---|---|
+| `op` not on `PATH` | 1 | `the 1password store needs the op command; it is not switched to another store` |
+| `op vault list` fails | 5 | `1Password is locked or not signed in: unlock the app, approve the prompt, run again` |
+| no answer in time | 5 | `1Password did not answer in N s (approve the prompt in the app)` |
+| vault not in the list | 1 | `no vault named V (ADE_SECRETS_OP_VAULT)` |
+| item not found | 1 | `no item ade-secrets.NAME in vault V` |
+| no vault configured | 2 | `name a vault: ADE_SECRETS_OP_VAULT=<name>` |
+
+The hub's opt-in (`bin/keys store`) does not offer this store yet (story OP1).
+
+**Checked against the real `op` (2.41.1, help text only, 2026-12-10).**
+
+- **C1:** holds. `op item create --help`: "You can also create an item from standard input using an item JSON
+  template. Pass the '-' character as the first argument" (`op item template get Login | op item create --vault
+  personal -`), and it warns that assignment statements "can be visible to other processes on your machine ... use a
+  JSON template instead". `op item edit --help`: "You can also edit an item using piped input: `cat updatedLogin.json
+  | op item edit oldLogin`". Both have `--reveal` ("Don't conceal sensitive fields"), so their output conceals the
+  value by default; ade-secrets reads their stdout into a wiped buffer and shows none of it either way.
+- **C2:** the help does not list the output fields. `op item list` ("List items", `--vault`, `--categories`,
+  `--long`) is shown piped into `op item get - --fields username,password` to get values, so the list itself has none.
+  To confirm.
+- **C3:** `op vault list` "returns all vaults the current user has read access to"; `op whoami` "returns an error if
+  no accounts are currently authenticated". What `op vault list` does with the app locked (an error, or a prompt that
+  waits: the deadline covers it) is to confirm.
+- **C4:** `op read --help` gives no exit codes. The design does not depend on them: after a failed `op read`,
+  `op item list` tells a missing item (exit 1) from a failed read. To confirm.
 
 ## The delegation block v2 (bin/secret)
 
@@ -335,3 +389,18 @@ shell: `ade-secrets has owner.check` exits 0 with no dialog; `ade-secrets run ow
 refused. (3) `ade-secrets set owner.run --run /usr/bin/wc --stdin` (type `throwaway-5`), then
 `ade-secrets run owner.run -- wc -c </dev/null` prints `12` (the value, its newline, no more) and `ade-secrets run owner.run --
 /bin/cat` is refused. (4) A LaunchAgent that runs step 3's `wc` writes `12` to a file with no dialog. (5) Forget both.
+
+## Owner check (S10, the 1password store)
+
+With the real `op`, a throwaway value, in your own terminal: (1) `ADE_SECRETS_STORE=1password
+ADE_SECRETS_OP_VAULT=<a test vault> ade-secrets set owner.op --helper`; type `throwaway-1`. (2) In 1Password the item
+`ade-secrets.owner.op` is in that vault, a Password item with the value in `password`; `ps` during step 1 shows no
+value. (3) `ade-secrets copy owner.op`: the app asks once; paste shows `throwaway-1`; the clipboard clears. (4) Lock
+1Password, run `ade-secrets copy owner.op`: exit 5 within 30 s, a clear message. (5) `ade-secrets forget owner.op`:
+the item is still in 1Password; delete it there.
+
+To confirm on the way (each was beyond the help text): `op item create -` accepts the template's
+`category`, `title` and `fields` as written (step 1); `set` a second time edits the same item and keeps one
+`password` field (`op item edit` with a partial template); `op item list --format json` holds no value (C2); a locked
+app makes `op vault list` fail or wait, never answer (C3, step 4); `op read`'s exit for a missing item (C4); whether
+vault names match case-sensitively (`ADE_SECRETS_OP_VAULT=private` for `Private` is refused today).

@@ -16,9 +16,14 @@ ade-secrets version                                            # 0.3.1
 export ADE_SECRETS_STORE=keychain        # or pass, or age; recorded by the first set, switched only by `ade-secrets store`
 ade-secrets set openai --helper          # hidden prompt (or --clipboard); --helper lets Claude Code's key helper read it
 ade-secrets copy openai                  # to the clipboard, cleared after 10 s if unchanged (--for N)
-ade-secrets list [--names] | status | forget <name> | store [keychain|pass|age] | lock | unlock
+ade-secrets list [--names] | status | forget <name> | store [keychain|pass|age|1password] | lock | unlock
 ade-secrets vault                        full screen: search, add, copy, rotate (live test), notes, reminders
 ```
+
+The 1password store (in the Rust build, `cargo build --release`, not yet in the script or a release) keeps each value
+in a Password item `ade-secrets.<name>` through the `op` command: `ADE_SECRETS_STORE=1password
+ADE_SECRETS_OP_VAULT=<vault>` for the first set records both; each `op` call may take `ADE_SECRETS_OP_TIMEOUT`
+seconds (default 30), then exits 5. `forget` keeps the item in 1Password. Details: `docs/contract-v2.md`.
 
 In Claude Code's settings: `"apiKeyHelper": "ade-secrets helper openai"`. How a hub delegates, what tells the key
 helper apart, the risk that remains and the owner's manual checks: `docs/contract.md`; Claude Code permission rules to

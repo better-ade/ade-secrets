@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- S10: the 1password store, in the Rust build. `ADE_SECRETS_STORE=1password` (or `ade-secrets store 1password`)
+  keeps each value in a Password item `ade-secrets.<name>`, field `password`, in the vault `ADE_SECRETS_OP_VAULT`
+  names (recorded in `op-vault`; changed only by `ade-secrets store 1password`). Values go to `op` as a JSON template
+  on stdin and come back with `op read`; never in an argument, an environment or a file. Every `op` call has a
+  deadline (`ADE_SECRETS_OP_TIMEOUT`, 1 to 300 s, default 30): past it `op` is killed and the command exits 5, as it
+  does when 1Password is locked. `forget` keeps the item in 1Password. Exit 5 now means "the store cannot answer now".
+
 ## 0.3.1
 
 Security fix. Who is affected: anyone whose `~/.ade-secrets/meta` could be written by another program running as

@@ -1,8 +1,10 @@
 //! The store (chosen explicitly, never switched silently) and its folders, and every value's way in and out:
-//! `security`, `pass` or `age`, each run as the script runs it, with the value on stdin.
+//! `security`, `pass` or `age`, each run as the script runs it, with the value on stdin; or `op` (the 1password
+//! store, story S10), each call with a deadline.
 
 use crate::exit::{say, Exit, Res};
 use crate::meta;
+use crate::op::{self, Op};
 use crate::os;
 use crate::run::{self, tool};
 use std::ffi::{OsStr, OsString};
@@ -10,7 +12,7 @@ use std::fs;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use zeroize::Zeroizing;
 
 pub const SVC: &str = "ade-secrets"; // the Keychain service and the pass folder
@@ -20,9 +22,12 @@ pub enum Kind {
     Keychain,
     Pass,
     Age,
+    OnePassword,
 }
 
-pub const KINDS: [Kind; 3] = [Kind::Keychain, Kind::Pass, Kind::Age];
+pub const KINDS: [Kind; 4] = [Kind::Keychain, Kind::Pass, Kind::Age, Kind::OnePassword];
+/// The stores, as the messages list them.
+pub const KIND_LIST: &str = "keychain|pass|age|1password";
 
 impl Kind {
     pub fn parse(s: &[u8]) -> Option<Kind> {
@@ -30,6 +35,7 @@ impl Kind {
             b"keychain" => Some(Kind::Keychain),
             b"pass" => Some(Kind::Pass),
             b"age" => Some(Kind::Age),
+            b"1password" => Some(Kind::OnePassword),
             _ => None,
         }
     }
@@ -38,6 +44,7 @@ impl Kind {
             Kind::Keychain => "keychain",
             Kind::Pass => "pass",
             Kind::Age => "age",
+            Kind::OnePassword => "1password",
         }
     }
 }
@@ -152,7 +159,7 @@ pub fn read_recorded(h: &Home) -> Res<Option<Kind>> {
     match Kind::parse(&s) {
         Some(k) => Ok(Some(k)),
         None => Err(Exit::failed(format!(
-            "{}/store names no known store; fix it with: ade-secrets store keychain|pass|age",
+            "{}/store names no known store; fix it with: ade-secrets store {KIND_LIST}",
             show(&h.dir)
         ))),
     }
@@ -178,6 +185,7 @@ pub fn need_tools(k: Kind) -> Res {
         Kind::Keychain => &["security"],
         Kind::Pass => &["pass"],
         Kind::Age => &["age", "age-keygen"],
+        Kind::OnePassword => &["op"],
     };
     for t in need {
         if !on_path(t) {
@@ -207,6 +215,8 @@ pub struct Store {
     pub recorded: Option<Kind>,
     pub age_id: Option<Zeroizing<Vec<u8>>>,
     pub age_r: Option<OsString>,
+    /// the 1password store's vault and deadline
+    pub op: Option<Op>,
 }
 
 /// pick_store: ADE_SECRETS_STORE for the first set (then recorded), else the recorded store; never a guess
@@ -216,7 +226,7 @@ pub fn pick_store(home: &Home, quiet: bool) -> Res<Store> {
     let kind = match want {
         Some(w) => {
             let Some(k) = Kind::parse(w.as_bytes()) else {
-                return Err(Exit::usage("unknown store (ADE_SECRETS_STORE=keychain|pass|age)"));
+                return Err(Exit::usage(format!("unknown store (ADE_SECRETS_STORE={KIND_LIST})")));
             };
             if let Some(r) = recorded.filter(|r| *r != k) {
                 return Err(Exit::usage(format!(
@@ -226,7 +236,7 @@ pub fn pick_store(home: &Home, quiet: bool) -> Res<Store> {
             k
         }
         None => recorded.ok_or_else(|| {
-            Exit::usage("choose a store first: ADE_SECRETS_STORE=keychain|pass|age for the first set, or ade-secrets store <name> (it is never guessed)")
+            Exit::usage(format!("choose a store first: ADE_SECRETS_STORE={KIND_LIST} for the first set, or ade-secrets store <name> (it is never guessed)"))
         })?,
     };
     need_tools(kind)?;
@@ -234,7 +244,8 @@ pub fn pick_store(home: &Home, quiet: bool) -> Res<Store> {
         private_dir(&home.age_dir, false)?;
         private_dir(&join(&home.age_dir, "entries"), false)?;
     }
-    let st = Store { home: home.clone(), kind, recorded, age_id: None, age_r: None };
+    let op = if kind == Kind::OnePassword { Some(op::config(&home.dir)?) } else { None };
+    let st = Store { home: home.clone(), kind, recorded, age_id: None, age_r: None, op };
     if !quiet {
         for m in st.left() {
             say(&m);
@@ -248,11 +259,16 @@ impl Store {
         meta::line(&self.home.meta, name, self.kind.name())
     }
 
-    /// record_store: written once, when no store is recorded yet
+    /// record_store: written once, when no store is recorded yet; the 1password store's vault with it
     pub fn record(&mut self) {
         if self.recorded.is_none() {
             let _ = fs::write(join(&self.home.dir, "store"), format!("{}\n", self.kind));
             self.recorded = Some(self.kind);
+        }
+        if let Some(op) = &self.op {
+            if !join(&self.home.dir, "op-vault").is_file() {
+                op::record_vault(&self.home.dir, &op.vault);
+            }
         }
     }
 
@@ -317,6 +333,7 @@ impl Store {
                 let id = self.id_line();
                 run::capture(tool("age", [OsStr::new("-d"), OsStr::new("-i"), OsStr::new("/dev/stdin"), f.as_os_str()]), Some(&id))?
             }
+            Kind::OnePassword => return self.op_read(name),
         };
         if ok {
             Ok(v)
@@ -330,6 +347,10 @@ impl Store {
             Kind::Keychain => run::run(tool("security", ["find-generic-password", "-s", SVC, "-a", name]), None),
             Kind::Pass => run::run(tool("pass", ["show", &format!("{SVC}/{name}")]), None),
             Kind::Age => Ok(self.entry(name).is_file()),
+            Kind::OnePassword => {
+                self.op_check()?;
+                Ok(self.op_item(name)?.is_some())
+            }
         }
     }
 
@@ -341,6 +362,7 @@ impl Store {
                 let _ = fs::remove_file(self.entry(name));
                 true
             }
+            Kind::OnePassword => true, // never deleted in 1Password: forget drops the record only
         };
         Ok(())
     }
@@ -442,7 +464,100 @@ impl Store {
                     Ok(false)
                 }
             }
+            Kind::OnePassword => self.op_put(name, val),
         }
+    }
+
+    // ------------------------------------------------------------ the 1password store (story S10)
+
+    fn op_cfg(&self) -> Res<&Op> {
+        self.op.as_ref().ok_or_else(|| Exit::usage("name a vault: ADE_SECRETS_OP_VAULT=<name>"))
+    }
+
+    /// One `op` call with the deadline: its status and stdout. Past the deadline `op` is killed and the command ends
+    /// with exit 5. `op`'s stderr is read for nothing and never shown.
+    fn op_run(&self, args: &[&str], input: Option<&[u8]>) -> Res<(bool, Zeroizing<Vec<u8>>)> {
+        let secs = self.op_cfg()?.secs;
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        match run::capture_until(tool("op", args), input, deadline)? {
+            Some(r) => Ok(r),
+            None => Err(Exit::locked(format!("1Password did not answer in {secs} s (approve the prompt in the app)"))),
+        }
+    }
+
+    /// The one check a command makes before it reads or writes: `op vault list` answers (the app is unlocked and
+    /// this terminal approved) and lists the vault, by name or id.
+    fn op_check(&self) -> Res {
+        let vault = &self.op_cfg()?.vault;
+        let (ok, out) = self.op_run(&["vault", "list", "--format", "json"], None)?;
+        if !ok {
+            return Err(Exit::locked("1Password is locked or not signed in: unlock the app, approve the prompt, run again"));
+        }
+        let listed = op::objects(&out, &["name", "id"])
+            .unwrap_or_default()
+            .iter()
+            .any(|o| o.iter().any(|(_, v)| v == vault));
+        if listed {
+            Ok(())
+        } else {
+            Err(Exit::failed(format!("no vault named {vault} (ADE_SECRETS_OP_VAULT)")))
+        }
+    }
+
+    /// The id of the item `ade-secrets.<name>` in the vault, from `op item list` (titles and ids only, no value).
+    fn op_item(&self, name: &str) -> Res<Option<String>> {
+        let vault = &self.op_cfg()?.vault;
+        let (ok, out) = self.op_run(&["item", "list", "--vault", vault, "--format", "json"], None)?;
+        if !ok {
+            return Err(Exit::locked("1Password is locked or not signed in: unlock the app, approve the prompt, run again"));
+        }
+        let title = op::title(name);
+        let items = op::objects(&out, &["title", "id"]).unwrap_or_default();
+        Ok(items.into_iter().find_map(|o| {
+            let is_it = o.iter().any(|(k, v)| k == "title" && *v == title);
+            let id = o.into_iter().find_map(|(k, v)| (k == "id").then_some(v));
+            if is_it {
+                id.or_else(|| Some(title.clone()))
+            } else {
+                None
+            }
+        }))
+    }
+
+    fn no_item(&self, name: &str) -> Exit {
+        let vault = self.op.as_ref().map_or("", |o| o.vault.as_str());
+        Exit::failed(format!("no item {} in vault {vault}", op::title(name)))
+    }
+
+    /// `op read op://<vault>/ade-secrets.<name>/password`; when it fails, the item list tells a missing item apart.
+    fn op_read(&self, name: &str) -> Result<Zeroizing<Vec<u8>>, Exit> {
+        self.op_check()?;
+        let reference = op::reference(&self.op_cfg()?.vault, name);
+        let (ok, v) = self.op_run(&["read", &reference], None)?;
+        if ok {
+            return Ok(v);
+        }
+        drop(v);
+        if self.op_item(name)?.is_none() {
+            return Err(self.no_item(name));
+        }
+        Err(Exit::failed(format!("could not read {name}")))
+    }
+
+    /// The value as a JSON item template on `op`'s stdin (never in argv): `op item edit` when the item is there,
+    /// else `op item create -`.
+    fn op_put(&self, name: &str, val: &[u8]) -> Res<bool> {
+        let Some(t) = op::template(name, val) else {
+            return Err(Exit::failed("the 1password store keeps text (UTF-8) values only; nothing stored"));
+        };
+        self.op_check()?;
+        let vault = self.op_cfg()?.vault.clone();
+        let ok = match self.op_item(name)? {
+            Some(id) => self.op_run(&["item", "edit", &id, "--vault", &vault], Some(&t))?.0,
+            None => self.op_run(&["item", "create", "--vault", &vault, "-"], Some(&t))?.0,
+        };
+        drop(t);
+        Ok(ok)
     }
 
     /// age_open: the identity, decrypted with the passphrase (age asks on the terminal), in memory only
