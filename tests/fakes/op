@@ -1,0 +1,184 @@
+#!/usr/bin/env python3
+"""Fake 1Password CLI `op` (story S10), never the real one: items in $FAKE_STATE/op/items/<vault>/<title>.json; the
+vaults are the lines of $FAKE_STATE/op/vaults (default: Private). It answers the calls the 1password store makes:
+`--version`, `vault list --format json`, `item list --vault V --format json`, `item create --vault V -` and
+`item edit <id|title> --vault V` (a JSON item template on stdin), and `read op://V/<title>/password`.
+Knobs, as files under $FAKE_STATE/op/ (files, not variables, so a knob never shows in the logged environment):
+  locked           every call but --version fails as a locked or signed-out app does (exit 1, a message on stderr)
+  sleep.<call>     seconds to wait before answering <call>: vault, list, create, edit, read, or all
+  sentinel         a string printed on stderr by every call and put in every field nobody asked for
+Every call appends its pid to $FAKE_STATE/op/pids, so a test can see that an op past its deadline was killed. An
+assignment in argv (password=...) is refused: a value may only come in on stdin."""
+import hashlib, json, os, sys, time
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import _fake
+
+_fake.log("op")
+D = os.path.join(_fake.STATE, "op")
+os.makedirs(D, exist_ok=True)
+with open(os.path.join(D, "pids"), "a") as f:
+    f.write("%d\n" % os.getpid())
+
+
+def knob(n):
+    try:
+        with open(os.path.join(D, n), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+SENT = knob("sentinel") or "-"
+
+
+def err(msg, code=1):
+    sys.stderr.write("[ERROR] 2026/12/10 12:00:00 %s (%s)\n" % (msg, SENT))
+    return code
+
+
+def ident(kind, s):
+    return kind + hashlib.sha1(s.encode()).hexdigest()[:25]
+
+
+def vaults():
+    v = knob("vaults")
+    return [l for l in (v.splitlines() if v is not None else ["Private"]) if l]
+
+
+def vault_of(v):
+    for n in vaults():
+        if v in (n, ident("v", n)):
+            return n
+    return None
+
+
+def opt(args, name):
+    for i, a in enumerate(args):
+        if a == name and i + 1 < len(args):
+            return args[i + 1]
+        if a.startswith(name + "="):
+            return a[len(name) + 1:]
+    return None
+
+
+def positional(args):
+    out, i = [], 0
+    while i < len(args):
+        a = args[i]
+        if a in ("--vault", "--format", "--categories", "--tags"):
+            i += 2
+        elif a.startswith("--"):
+            i += 1
+        else:
+            out.append(a)
+            i += 1
+    return out
+
+
+def items(v):
+    d = os.path.join(D, "items", v)
+    os.makedirs(d, exist_ok=True)
+    out = []
+    for n in sorted(os.listdir(d)):
+        if n.endswith(".json"):
+            with open(os.path.join(d, n), encoding="utf-8") as f:
+                it = json.load(f)
+            it["_file"] = os.path.join(d, n)
+            out.append(it)
+    return out
+
+
+def find(v, ref):
+    for it in items(v):
+        if ref in (it["title"], it["id"]):
+            return it
+    return None
+
+
+def save(v, it):
+    it.pop("_file", None)
+    with open(os.path.join(D, "items", v, it["title"] + ".json"), "w", encoding="utf-8") as f:
+        json.dump(it, f)
+
+
+def template():
+    """The item template on stdin: a Password item with its value in the field `password`."""
+    try:
+        t = json.loads(sys.stdin.read())
+    except ValueError:
+        return None
+    vals = [f.get("value") for f in t.get("fields", []) if f.get("id") == "password" and f.get("type") == "CONCEALED"]
+    if t.get("category") != "PASSWORD" or not t.get("title") or len(vals) != 1 or not isinstance(vals[0], str):
+        return None
+    return t["title"], vals[0]
+
+
+def run(args):
+    if args == ["--version"]:
+        print("2.41.1")
+        return 0
+    if any("=" in a and not a.startswith("--") and not a.startswith("op://") for a in args):
+        return err("the fake refuses an assignment in argv: a value may only come in on stdin", 9)
+    call = {("vault", "list"): "vault", ("item", "list"): "list", ("item", "create"): "create",
+            ("item", "edit"): "edit"}.get(tuple(args[:2]), "read" if args[:1] == ["read"] else None)
+    if call is None:
+        return err("unknown command %r" % (args,), 2)
+    s = knob("sleep." + call) or knob("sleep.all")
+    if s:
+        time.sleep(float(s))
+    sys.stderr.write("op: a note on stderr (%s)\n" % SENT)
+    if knob("locked") is not None:
+        return err("authorization prompt dismissed, please try again")
+    json_out = opt(args, "--format") == "json"
+    if call == "vault":
+        if not json_out:
+            return err("the fake answers vault list in JSON only")
+        print(json.dumps([{"id": ident("v", n), "name": n, "content_version": 7, "type": "USER_CREATED",
+                           "description": SENT, "owner": {"name": SENT}} for n in vaults()], indent=2))
+        return 0
+    if call == "read":
+        ref = args[1] if len(args) == 2 else ""
+        parts = ref[len("op://"):].split("/") if ref.startswith("op://") else []
+        v = vault_of(parts[0]) if len(parts) == 3 else None
+        it = find(v, parts[1]) if v else None
+        if it is None or parts[2] != "password":
+            return err("could not read secret '%s': no such item or field" % ref)
+        sys.stdout.write(it["value"] + "\n")
+        return 0
+    v = vault_of(opt(args, "--vault") or "")
+    if v is None:
+        return err("no vault given, or no such vault")
+    if call == "list":
+        if not json_out:
+            return err("the fake answers item list in JSON only")
+        print(json.dumps([{"id": it["id"], "title": it["title"], "version": 2,
+                           "vault": {"id": ident("v", v), "name": v}, "category": it["category"],
+                           "last_edited_by": SENT, "created_at": "2026-12-10T12:00:00Z",
+                           "updated_at": "2026-12-10T12:00:00Z", "additional_information": it.get("info", SENT),
+                           "tags": [SENT], "urls": [{"label": SENT, "href": SENT}]} for it in items(v)], indent=2))
+        return 0
+    pos = positional(args[2:])
+    t = template()
+    if t is None:
+        return err("no valid Password item template on stdin")
+    title, value = t
+    if call == "create":
+        if pos != ["-"]:
+            return err("create reads a template only with '-' as its argument")
+        if find(v, title) is not None:
+            return err("the fake refuses a second item titled %s (create was called for an existing item)" % title, 7)
+        save(v, {"id": ident("i", v + "/" + title), "title": title, "category": "PASSWORD", "value": value})
+        print(json.dumps({"id": ident("i", v + "/" + title), "title": title, "note": SENT}))
+        return 0
+    it = find(v, pos[0]) if len(pos) == 1 else None
+    if it is None:
+        return err("isn't an item in the vault")
+    if title != it["title"]:
+        return err("the template's title is not the item's")
+    it["value"] = value
+    save(v, it)
+    print(json.dumps({"id": it["id"], "title": title, "note": SENT}))
+    return 0
+
+
+sys.exit(run(sys.argv[1:]))

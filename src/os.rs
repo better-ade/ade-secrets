@@ -356,6 +356,55 @@ pub fn write_until(f: &impl AsRawFd, data: &[u8], deadline: Instant) -> bool {
     true
 }
 
+pub enum ReadEnd {
+    Eof,
+    Full,
+    Deadline,
+    Interrupted,
+    Failed,
+}
+
+/// Read a pipe into `buf[*len..]` until end of file, a full buffer, or `deadline` (the 1password store's `op`, which
+/// can wait on an approval prompt nobody answers). INT, TERM or HUP caught meanwhile (a `Catch` in place) ends it.
+pub fn read_until(f: &impl AsRawFd, buf: &mut [u8], len: &mut usize, deadline: Instant) -> ReadEnd {
+    let fd = f.as_raw_fd();
+    loop {
+        if *len >= buf.len() {
+            return ReadEnd::Full;
+        }
+        if caught() {
+            return ReadEnd::Interrupted;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return ReadEnd::Deadline;
+        }
+        let ms = (deadline - now).as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let r = unsafe { libc::poll(&mut p, 1, ms) };
+        if r == 0 {
+            continue; // the deadline decides, above
+        }
+        if r < 0 {
+            if io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return ReadEnd::Failed;
+        }
+        let n = unsafe { libc::read(fd, buf[*len..].as_mut_ptr() as *mut libc::c_void, buf.len() - *len) };
+        if n == 0 {
+            return ReadEnd::Eof;
+        }
+        if n < 0 {
+            match io::Error::last_os_error().raw_os_error() {
+                Some(libc::EAGAIN) | Some(libc::EINTR) => continue,
+                _ => return ReadEnd::Failed,
+            }
+        }
+        *len += n as usize;
+    }
+}
+
 // ---------------------------------------------------------------- process information (the agent guard)
 
 /// A process's command name and arguments (the script read them with `ps`); both empty when they cannot be read.

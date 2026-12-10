@@ -1,4 +1,5 @@
-//! ade-secrets: a local-only key store (the macOS Keychain, pass, or an age-encrypted file store) for ADE.
+//! ade-secrets: a local-only key store (the macOS Keychain, pass, an age-encrypted file store, or 1Password through
+//! its op command) for ADE.
 //! It refuses inside an agent session (an accident guard, not a boundary); `get` serves Claude Code's key helper, and
 //! only entries the user enabled for it (`set --helper`). Values travel on stdin and pipes only: never in an argument,
 //! the environment, a log, the screen or a file outside the store. The same contract as `bin/ade-secrets` v1
@@ -11,6 +12,7 @@ mod cmd;
 mod exit;
 mod guard;
 mod meta;
+mod op;
 mod os;
 mod run;
 mod sha256;

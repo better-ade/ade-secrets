@@ -6,6 +6,7 @@ use crate::os;
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read, Write};
 use std::process::{Child, Command, Stdio};
+use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
 /// The most a tool may print for one value (1 MiB); more is a failed read.
@@ -116,6 +117,72 @@ pub fn capture_capped(mut c: Command, input: Option<&[u8]>) -> Res<(bool, bool, 
 pub fn capture(c: Command, input: Option<&[u8]>) -> Res<(bool, Zeroizing<Vec<u8>>)> {
     let (ok, over, buf) = capture_capped(c, input)?;
     Ok((ok && !over, buf))
+}
+
+/// `capture` with a deadline (the 1password store's `op`): `input` on the tool's stdin (else /dev/null), its stdout
+/// kept as `capture` keeps it, its stderr dropped. None when the deadline passed first: the tool is killed (SIGKILL)
+/// and reaped, and what it printed is wiped. Over CAP bytes is a failed run, nothing kept.
+pub fn capture_until(mut c: Command, input: Option<&[u8]>, deadline: Instant) -> Res<Option<(bool, Zeroizing<Vec<u8>>)>> {
+    c.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() }).stdout(Stdio::piped()).stderr(Stdio::null());
+    let failed = || Ok(Some((false, Zeroizing::new(Vec::new()))));
+    let Ok(mut child) = c.spawn() else { return failed() };
+    let stop = |child: &mut Child| {
+        let _ = child.kill();
+        let _ = child.wait();
+    };
+    if let (Some(data), Some(sin)) = (input, child.stdin.take()) {
+        let written = os::write_until(&sin, data, deadline);
+        drop(sin); // the tool sees the end of its input
+        if !written && Instant::now() >= deadline {
+            stop(&mut child);
+            return Ok(None);
+        }
+    }
+    let mut buf = Zeroizing::new(vec![0u8; CAP + 1]);
+    let mut len = 0;
+    let end = match child.stdout.take() {
+        Some(out) => os::read_until(&out, &mut buf, &mut len, deadline),
+        None => os::ReadEnd::Eof,
+    };
+    match end {
+        os::ReadEnd::Eof | os::ReadEnd::Failed => {}
+        os::ReadEnd::Full => {
+            stop(&mut child);
+            check_interrupt()?;
+            return failed();
+        }
+        os::ReadEnd::Deadline => {
+            stop(&mut child);
+            return Ok(None);
+        }
+        os::ReadEnd::Interrupted => {
+            stop(&mut child);
+            return Err(Exit::interrupted());
+        }
+    }
+    let ok = loop {
+        match child.try_wait() {
+            Ok(Some(s)) => break s.success(),
+            Ok(None) => {}
+            Err(_) => break false,
+        }
+        if Instant::now() >= deadline {
+            stop(&mut child);
+            return Ok(None);
+        }
+        if os::caught() {
+            stop(&mut child);
+            return Err(Exit::interrupted());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    check_interrupt()?;
+    buf.truncate(len);
+    buf.retain(|&b| b != 0);
+    while buf.last() == Some(&b'\n') {
+        buf.pop();
+    }
+    Ok(Some((ok, buf)))
 }
 
 /// Text output (no value in it): stdout as captured (nothing over CAP bytes).
