@@ -1,6 +1,6 @@
 [package]
 name = "ade-secrets"
-version = "0.3.1"
+version = "0.4.0"
 edition = "2021"
 description = "A local-only key store for ADE: the macOS Keychain, pass or age (the Rust port of bin/ade-secrets)"
 license-file = "LICENSE"

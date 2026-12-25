@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.4.0
 
+- The Rust build (S6): `cargo build --release`. The shell script is still what `bin/ade-secrets` runs.
+- Fixes: Ctrl-C at the hidden prompt gives the terminal its echo back on bash 5 (S6); the clipboard clearer ignores a
+  hang-up from the fork on (S9).
 - S10: the 1password store, in the Rust build. `ADE_SECRETS_STORE=1password` (or `ade-secrets store 1password`)
   keeps each value in a Password item `ade-secrets.<name>`, field `password`, in the vault `ADE_SECRETS_OP_VAULT`
   names (recorded in `op-vault`; changed only by `ade-secrets store 1password`). Values go to `op` as a JSON template
