@@ -7,9 +7,9 @@ readable by Claude Code and anything it runs. See `docs/stories/`.
 Install (macOS or Linux; Bash 3.2 or later, plus `pass` or `age` if you use that store), the latest release:
 
 ```
-git clone --branch v0.3.1 https://github.com/better-ade/ade-secrets ~/ade-secrets
+git clone --branch v0.4.0 https://github.com/better-ade/ade-secrets ~/ade-secrets
 ln -s ~/ade-secrets/bin/ade-secrets ~/.local/bin/ade-secrets   # any folder on your PATH
-ade-secrets version                                            # 0.3.1
+ade-secrets version                                            # 0.4.0
 ```
 
 ```
@@ -20,7 +20,7 @@ ade-secrets list [--names] | status | forget <name> | store [keychain|pass|age|1
 ade-secrets vault                        full screen: search, add, copy, rotate (live test), notes, reminders
 ```
 
-The 1password store (in the Rust build, `cargo build --release`, not yet in the script or a release) keeps each value
+The 1password store (in the Rust build, `cargo build --release`, not yet in the script) keeps each value
 in a Password item `ade-secrets.<name>` through the `op` command: `ADE_SECRETS_STORE=1password
 ADE_SECRETS_OP_VAULT=<vault>` for the first set records both; each `op` call may take `ADE_SECRETS_OP_TIMEOUT`
 seconds (default 30), then exits 5. `forget` keeps the item in 1Password. Details: `docs/contract-v2.md`.
